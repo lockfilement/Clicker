@@ -1,13 +1,13 @@
 # AstralMC Clicker
 
-Autoclicker oficial del servidor **AstralMC** (`Astralmc.cc`) para Minecraft Java en Windows.
+Versión modificada, no oficial, del clicker de AstralMC para el servidor **AstralMC** (`Astralmc.cc`) para Minecraft Java en Windows.
 
 🌐 **Página:** https://lockfilement.github.io/Clicker/
 ⬇️ **Descarga:** [AstralClicker.exe](https://github.com/lockfilement/Clicker/releases/latest/download/AstralClicker.exe)
 
 ## Qué hace (y qué no)
 
-Es un autoclicker **limitado**, hecho para cumplir las reglas del servidor. Aparte del clicker solo tiene Sprint.
+Es un autoclicker **limitado**, Aparte del clicker solo tiene Sprint.
 
 - **Solo clic izquierdo**, y solo mientras mantienes pulsado el botón del ratón.
 - **Máximo 16 CPS**, siempre. El slider va de 1.0 a 16.0 CPS y además hay un límite duro: nunca más de 16 clics (contando tu clic real) en cualquier segundo.
