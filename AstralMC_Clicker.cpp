@@ -632,7 +632,7 @@ void PaintMain(HWND h, HDC dc) {
 
     // Cabecera
     DrawLabel(dc, L"AstralMC Clicker", RECT{20, 7, rc.right - 15, 36}, g_fTitle, RGB(246, 241, 255));
-    DrawLabel(dc, L"Astralmc.cc  -  Sprint siempre activo", RECT{21, 34, rc.right - 15, 53}, g_fSub, COL_PURPLE_LIGHT);
+    DrawLabel(dc, L"Astralmc.cc", RECT{21, 34, rc.right - 15, 53}, g_fSub, COL_PURPLE_LIGHT);
 
     Gp::Graphics g(dc);
     g.SetSmoothingMode(Gp::SmoothingModeAntiAlias);
