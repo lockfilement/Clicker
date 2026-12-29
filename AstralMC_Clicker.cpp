@@ -70,7 +70,6 @@ std::atomic<int>  g_key{ 0 };
 std::atomic<int>  g_slot{ 0 };
 std::atomic<int>  g_slotMask{ 0x1FF };     // por defecto los 9 slots activos
 std::atomic<bool> g_breakBlocks{ true };   // "Break blocks": se puede romper bloques sin apagar el clicker
-std::atomic<bool> g_sprint{ false };       // "Sprint": al caminar con W se activa el sprint
 std::atomic<int>  g_wheelAccum{ 0 };       // delta de rueda pendiente (eventos fisicos)
 std::atomic<int>  g_motionAccum{ 0 };      // movimiento fisico del raton pendiente (para Break blocks)
 
@@ -105,7 +104,6 @@ const RECT kRcEnabled   { kIX, 112, kIX + 160, 130 };
 const RECT kRcCpsLabel  { kIX, 140, kIR, 158 };
 constexpr int kSliderY = 158, kSliderH = 32;
 const RECT kRcBreak     { kIX, 200, kIX + 200, 218 };
-const RECT kRcSprint    { kIX + 200, 200, kIX + 300, 218 };
 const RECT kRcInventory { kIX, 228, kIX + 200, 246 };
 const RECT kRcSlotsLbl  { kIX, 258, kIR, 276 };
 constexpr int kSlotY = 282, kSlotSize = 26;
@@ -569,7 +567,7 @@ void Worker() {
     }
 }
 
-// Mientras caminas con W, toca Ctrl izquierdo (tecla de sprint por defecto) cada poco.
+// Sprint siempre activo: mientras caminas con W, toca Ctrl izquierdo (tecla de sprint por defecto) cada poco.
 // Son toques cortos y no Ctrl mantenido, para que Q no tire el stack entero.
 void SprintWorker() {
     constexpr int kTapMs = 40, kEveryMs = 500;
@@ -583,7 +581,7 @@ void SprintWorker() {
     };
     long long nextTap = 0;
     while (g_running.load()) {
-        const bool walking = g_sprint.load() && (GetAsyncKeyState('W') & 0x8000) != 0 &&
+        const bool walking = (GetAsyncKeyState('W') & 0x8000) != 0 &&
                              MinecraftFocused() && !GuiOpen();
         if (!walking) {
             nextTap = 0;   // al volver a caminar, sprint al instante
@@ -662,7 +660,6 @@ void PaintMain(HWND h, HDC dc) {
     DrawLabel(dc, cps, kRcCpsLabel, g_fLabel, COL_PURPLE_LIGHT, DT_RIGHT);
 
     DrawCheckbox(dc, g, kRcBreak, L"Break blocks", g_breakBlocks.load());
-    DrawCheckbox(dc, g, kRcSprint, L"Sprint", g_sprint.load());
     DrawCheckbox(dc, g, kRcInventory, L"Click on inventory", false);
 
     DrawLabel(dc, L"Whitelisted hotbar slots", kRcSlotsLbl, g_fLabel, COL_TEXT);
@@ -778,7 +775,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
     }
     case WM_SETCURSOR: {
         POINT pt{}; GetCursorPos(&pt); ScreenToClient(h, &pt);
-        bool hot = InRect(kRcEnabled, pt.x, pt.y) || InRect(kRcBreak, pt.x, pt.y) || InRect(kRcSprint, pt.x, pt.y) || InRect(kRcInventory, pt.x, pt.y) || InRect(kRcBind, pt.x, pt.y);
+        bool hot = InRect(kRcEnabled, pt.x, pt.y) || InRect(kRcBreak, pt.x, pt.y) || InRect(kRcInventory, pt.x, pt.y) || InRect(kRcBind, pt.x, pt.y);
         for (int i = 0; i < 9 && !hot; ++i) hot = InRect(SlotRect(i), pt.x, pt.y);
         if (hot && LOWORD(l) == HTCLIENT) { SetCursor(LoadCursorW(nullptr, IDC_HAND)); return TRUE; }
         break;
@@ -787,9 +784,6 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         const int x = GET_X_LPARAM(l), y = GET_Y_LPARAM(l);
         if (InRect(kRcEnabled, x, y)) {
             g_enabled.store(!g_enabled.load());
-            Redraw();
-        } else if (InRect(kRcSprint, x, y)) {
-            g_sprint.store(!g_sprint.load());
             Redraw();
         } else if (InRect(kRcBreak, x, y)) {
             g_breakBlocks.store(!g_breakBlocks.load());

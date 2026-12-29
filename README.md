@@ -15,7 +15,7 @@ Es un autoclicker **limitado**, hecho para cumplir las reglas del servidor. Apar
 - **Solo funciona con Minecraft enfocado** (ventana del juego o proceso `javaw.exe`/`java.exe`).
 - **No clica en menús**: inventario, cofres, aldeanos, chat… se bloquea automáticamente.
 - **Break blocks** (activado por defecto): con la cámara quieta mantiene el clic pulsado para romper el bloque; al moverla clica normal.
-- **Sprint** (desactivado por defecto): al caminar con W toca Ctrl izquierdo para activar el sprint.
+- **Sprint** (siempre activo): al caminar con W toca Ctrl izquierdo para activar el sprint.
 - **Click on inventory no está permitido**: en AstralMC el autoclick en inventarios (refill de pociones) es baneable. Solo PvP.
 - **Whitelisted hotbar slots**: eliges en qué slots de la hotbar (1–9) funciona. El slot se sigue con las teclas 1–9 y la rueda del ratón.
 - **Enabled** + **Bind**: se activa con la casilla o con una **tecla que tú eliges**.
