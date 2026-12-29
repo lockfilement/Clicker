@@ -69,6 +69,7 @@ std::atomic<int>  g_key{ 0 };
 // Hotbar: slot seleccionado (0-8) y mascara de slots permitidos (bit i = slot i+1).
 std::atomic<int>  g_slot{ 0 };
 std::atomic<int>  g_slotMask{ 0x1FF };     // por defecto los 9 slots activos
+std::atomic<bool> g_breakBlocks{ true };   // "Break blocks": se puede romper bloques sin apagar el clicker
 std::atomic<int>  g_wheelAccum{ 0 };       // delta de rueda pendiente (eventos fisicos)
 std::atomic<int>  g_motionAccum{ 0 };      // movimiento fisico del raton pendiente (para Break blocks)
 
@@ -102,6 +103,7 @@ constexpr int kIX = 32, kIR = kClientW - 32;            // margen interior
 const RECT kRcEnabled   { kIX, 112, kIX + 160, 130 };
 const RECT kRcCpsLabel  { kIX, 140, kIR, 158 };
 constexpr int kSliderY = 158, kSliderH = 32;
+const RECT kRcBreak     { kIX, 200, kIX + 200, 218 };
 const RECT kRcInventory { kIX, 228, kIX + 200, 246 };
 const RECT kRcSlotsLbl  { kIX, 258, kIR, 276 };
 constexpr int kSlotY = 282, kSlotSize = 26;
@@ -509,7 +511,7 @@ void Worker() {
         }
 
         // Break blocks con la camara quieta: mantener el boton pulsado para romper el bloque.
-        if (!cameraMoving(clock::now())) {
+        if (g_breakBlocks.load() && !cameraMoving(clock::now())) {
             // Esta pulsacion tambien cuenta para el limite de 16 por segundo.
             if (mcUp && history.size() < kMaxClicksPerSecond) {
                 SendLeft(MOUSEEVENTF_LEFTDOWN);
@@ -630,7 +632,7 @@ void PaintMain(HWND h, HDC dc) {
 
     // Cabecera
     DrawLabel(dc, L"AstralMC Clicker", RECT{20, 7, rc.right - 15, 36}, g_fTitle, RGB(246, 241, 255));
-    DrawLabel(dc, L"Astralmc.cc", RECT{21, 34, rc.right - 15, 53}, g_fSub, COL_PURPLE_LIGHT);
+    DrawLabel(dc, L"Astralmc.cc  -  Sprint siempre activo", RECT{21, 34, rc.right - 15, 53}, g_fSub, COL_PURPLE_LIGHT);
 
     Gp::Graphics g(dc);
     g.SetSmoothingMode(Gp::SmoothingModeAntiAlias);
@@ -657,7 +659,7 @@ void PaintMain(HWND h, HDC dc) {
     wchar_t cps[16]{}; swprintf_s(cps, L"%.1f", g_cpsX10.load() / 10.0);
     DrawLabel(dc, cps, kRcCpsLabel, g_fLabel, COL_PURPLE_LIGHT, DT_RIGHT);
 
-    DrawLabel(dc, L"Break blocks y Sprint: siempre activos", RECT{kIX, 200, kIR, 218}, g_fLabel, COL_MUTED);
+    DrawCheckbox(dc, g, kRcBreak, L"Break blocks", g_breakBlocks.load());
     DrawCheckbox(dc, g, kRcInventory, L"Click on inventory", false);
 
     DrawLabel(dc, L"Whitelisted hotbar slots", kRcSlotsLbl, g_fLabel, COL_TEXT);
@@ -773,7 +775,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
     }
     case WM_SETCURSOR: {
         POINT pt{}; GetCursorPos(&pt); ScreenToClient(h, &pt);
-        bool hot = InRect(kRcEnabled, pt.x, pt.y) || InRect(kRcInventory, pt.x, pt.y) || InRect(kRcBind, pt.x, pt.y);
+        bool hot = InRect(kRcEnabled, pt.x, pt.y) || InRect(kRcBreak, pt.x, pt.y) || InRect(kRcInventory, pt.x, pt.y) || InRect(kRcBind, pt.x, pt.y);
         for (int i = 0; i < 9 && !hot; ++i) hot = InRect(SlotRect(i), pt.x, pt.y);
         if (hot && LOWORD(l) == HTCLIENT) { SetCursor(LoadCursorW(nullptr, IDC_HAND)); return TRUE; }
         break;
@@ -782,6 +784,9 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         const int x = GET_X_LPARAM(l), y = GET_Y_LPARAM(l);
         if (InRect(kRcEnabled, x, y)) {
             g_enabled.store(!g_enabled.load());
+            Redraw();
+        } else if (InRect(kRcBreak, x, y)) {
+            g_breakBlocks.store(!g_breakBlocks.load());
             Redraw();
         } else if (InRect(kRcInventory, x, y)) {
             // Politica del servidor: no se permite autoclick en inventarios (refill = baneable).
