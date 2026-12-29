@@ -1,0 +1,31 @@
+name: Build
+
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc
+      - name: Compilar
+        run: |
+          g++ -std=c++17 -O2 -s -municode -mwindows -static -static-libgcc -static-libstdc++ \
+            AstralMC_Clicker.cpp -o AstralClicker.exe \
+            -lcomctl32 -lwinmm -luxtheme -lgdiplus -luser32 -lgdi32
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: AstralClicker.exe

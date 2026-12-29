@@ -7,13 +7,15 @@ Autoclicker oficial del servidor **AstralMC** (`Astralmc.cc`) para Minecraft Jav
 
 ## Qué hace (y qué no)
 
-Es un autoclicker **limitado**, hecho para cumplir las reglas del servidor. No tiene ningún otro módulo.
+Es un autoclicker **limitado**, hecho para cumplir las reglas del servidor. Aparte del clicker solo tiene Sprint.
 
 - **Solo clic izquierdo**, y solo mientras mantienes pulsado el botón del ratón.
 - **Máximo 16 CPS**, siempre. El slider va de 1.0 a 16.0 CPS y además hay un límite duro: nunca más de 16 clics (contando tu clic real) en cualquier segundo.
 - **Aleatoriedad fija** de ±0.5 CPS por clic.
 - **Solo funciona con Minecraft enfocado** (ventana del juego o proceso `javaw.exe`/`java.exe`).
 - **No clica en menús**: inventario, cofres, aldeanos, chat… se bloquea automáticamente.
+- **Break blocks** (activado por defecto): con la cámara quieta mantiene el clic pulsado para romper el bloque; al moverla clica normal.
+- **Sprint** (desactivado por defecto): al caminar con W toca Ctrl izquierdo para activar el sprint.
 - **Click on inventory no está permitido**: en AstralMC el autoclick en inventarios (refill de pociones) es baneable. Solo PvP.
 - **Whitelisted hotbar slots**: eliges en qué slots de la hotbar (1–9) funciona. El slot se sigue con las teclas 1–9 y la rueda del ratón.
 - **Enabled** + **Bind**: se activa con la casilla o con una **tecla que tú eliges**.

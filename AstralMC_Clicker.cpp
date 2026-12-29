@@ -53,12 +53,11 @@ enum { ID_CPS = 1 };
 struct SliderData { int minimum; int maximum; int value; bool dragging; };
 SliderData g_cpsData{10, 160, 155, false};   // 1.0 - 16.0 CPS (defecto 15.5)
 
-// Limites
+// Limites impuestos por los owners
 constexpr double kMaxCps = 16.0;               // CPS instantaneos nunca por encima de 16
 constexpr size_t kMaxClicksPerSecond = 16;     // y como maximo 16 clics en cualquier ventana de 1 s
 
 std::atomic<bool> g_enabled{ false };
-std::atomic<bool> g_clickInventory{ true };
 std::atomic<bool> g_binding{ false };
 std::atomic<bool> g_running{ true };
 std::atomic<bool> g_lmbHeld{ false };
@@ -70,7 +69,17 @@ std::atomic<int>  g_key{ 0 };
 // Hotbar: slot seleccionado (0-8) y mascara de slots permitidos (bit i = slot i+1).
 std::atomic<int>  g_slot{ 0 };
 std::atomic<int>  g_slotMask{ 0x1FF };     // por defecto los 9 slots activos
+std::atomic<bool> g_breakBlocks{ true };   // "Break blocks": se puede romper bloques sin apagar el clicker
+std::atomic<bool> g_sprint{ false };       // "Sprint": al caminar con W se activa el sprint
 std::atomic<int>  g_wheelAccum{ 0 };       // delta de rueda pendiente (eventos fisicos)
+std::atomic<int>  g_motionAccum{ 0 };      // movimiento fisico del raton pendiente (para Break blocks)
+
+// "Break blocks": con la camara quieta (rompiendo un bloque) el boton se mantiene pulsado
+// y no se autoclica; al mover la camara (pelea) se clica normal soltando el boton entre clics.
+// Asi no se activa el bloqueo de golpes de 1.8.9 tras un clic al aire, que solo se borra
+// cuando el boton esta suelto.
+constexpr int kMoveWindowMs = 150;   // ventana para medir si la camara se mueve
+constexpr int kMoveThreshold = 25;   // cuentas del raton en esa ventana para considerar que se mueve
 
 HWND g_hwnd = nullptr, g_sldCps = nullptr;
 HHOOK g_mouseHook = nullptr;
@@ -89,17 +98,19 @@ constexpr COLORREF COL_GREEN = RGB(110, 214, 140);
 constexpr COLORREF COL_RED = RGB(224, 101, 122);
 
 // ---- Layout (coordenadas de cliente) ----
-constexpr int kClientW = 480, kClientH = 392;
-constexpr int kPanelL = 16, kPanelT = 74, kPanelR = kClientW - 16, kPanelB = 352;
+constexpr int kClientW = 480, kClientH = 420;
+constexpr int kPanelL = 16, kPanelT = 74, kPanelR = kClientW - 16, kPanelB = 380;
 constexpr int kIX = 32, kIR = kClientW - 32;            // margen interior
 const RECT kRcEnabled   { kIX, 112, kIX + 160, 130 };
 const RECT kRcCpsLabel  { kIX, 140, kIR, 158 };
 constexpr int kSliderY = 158, kSliderH = 32;
-const RECT kRcInventory { kIX, 200, kIX + 200, 218 };
-const RECT kRcSlotsLbl  { kIX, 230, kIR, 248 };
-constexpr int kSlotY = 254, kSlotSize = 26;
-const RECT kRcBind      { kIX, 298, kIR, 334 };
-const RECT kRcStatus    { kPanelL + 4, 360, kPanelR, 384 };
+const RECT kRcBreak     { kIX, 200, kIX + 200, 218 };
+const RECT kRcSprint    { kIX + 200, 200, kIX + 300, 218 };
+const RECT kRcInventory { kIX, 228, kIX + 200, 246 };
+const RECT kRcSlotsLbl  { kIX, 258, kIR, 276 };
+constexpr int kSlotY = 282, kSlotSize = 26;
+const RECT kRcBind      { kIX, 326, kIR, 362 };
+const RECT kRcStatus    { kPanelL + 4, 388, kPanelR, 412 };
 
 RECT SlotRect(int i) {
     const int step = (kIR - kIX - kSlotSize) / 8;
@@ -146,11 +157,13 @@ LRESULT CALLBACK MouseProc(int n, WPARAM w, LPARAM l) {
     return CallNextHookEx(g_mouseHook, n, w, l);
 }
 
-// Reconoce Minecraft por clase de ventana o por el proceso javaw.exe / java.exe.
+// Reconoce Minecraft por el titulo o por el proceso javaw.exe.
 bool MinecraftFocused() {
     HWND fg = GetForegroundWindow();
     if (!fg) return false;
 
+    // Ventana de juego de Minecraft: LWJGL 2 (1.8.9) o GLFW (versiones nuevas).
+    // No se usa el titulo: un navegador o un chat con "Minecraft" en el titulo no cuenta.
     wchar_t cls[64]{};
     GetClassNameW(fg, cls, static_cast<int>(std::size(cls)));
     if (wcscmp(cls, L"LWJGL") == 0 || wcsncmp(cls, L"GLFW", 4) == 0) return true;
@@ -180,7 +193,8 @@ long long NowMs() {
         Clock::now().time_since_epoch()).count();
 }
 
-// Temporizador de alta resolucion.
+// Temporizador de alta resolucion. No depende de timeBeginPeriod, que Windows 11
+// ignora cuando la ventana del programa queda tapada por Minecraft.
 class PreciseTimer {
 public:
     PreciseTimer() {
@@ -191,6 +205,8 @@ public:
     PreciseTimer(const PreciseTimer&) = delete;
     PreciseTimer& operator=(const PreciseTimer&) = delete;
 
+    // Duerme hasta t. Con spinTail, los ultimos ~1.2 ms se esperan activamente
+    // para clavar el instante del clic.
     void SleepUntil(Clock::time_point t, bool spinTail = true) {
         const auto tail = spinTail ? std::chrono::microseconds(1200) : std::chrono::microseconds(0);
         const auto remaining = t - Clock::now();
@@ -209,13 +225,20 @@ private:
     HANDLE h_ = nullptr;
 };
 
+// Aproxima si una GUI esta abierta comprobando el modo de raton de Minecraft.
+// Con el raton capturado, Minecraft recoloca el cursor en el centro de la ventana
+// en cada frame. Solo se considera GUI abierta si el cursor lleva mas de
+// GUI_GRACE_MS sin pasar por el centro.
 constexpr long long GUI_GRACE_MS = 60;
 std::atomic<long long> g_lastInGameMs{ 0 };
+
+// Senal rapida para 1.8.9 (LWJGL 2): jugando, Minecraft pone un cursor transparente
+// propio; con una GUI abierta vuelve a un cursor estandar de Windows.
 std::atomic<bool> g_cursorStd{ false };
 std::atomic<bool> g_cursorSignalValid{ false };
 
 bool IsStandardCursor(HCURSOR c) {
-    if (!c) return true;
+    if (!c) return true;   // sin cursor propio: no es el transparente de juego
     static const HCURSOR std_[] = {
         LoadCursorW(nullptr, IDC_ARROW),  LoadCursorW(nullptr, IDC_IBEAM),
         LoadCursorW(nullptr, IDC_HAND),   LoadCursorW(nullptr, IDC_WAIT),
@@ -227,8 +250,8 @@ bool IsStandardCursor(HCURSOR c) {
 }
 
 bool GuiOpen() {
-    if (g_cursorSignalValid.load() && g_cursorStd.load()) return true;
-    return NowMs() - g_lastInGameMs.load() > GUI_GRACE_MS;
+    if (g_cursorSignalValid.load() && g_cursorStd.load()) return true;   // instantaneo
+    return NowMs() - g_lastInGameMs.load() > GUI_GRACE_MS;               // respaldo
 }
 
 void GuiMonitor() {
@@ -240,6 +263,7 @@ void GuiMonitor() {
     auto tick = Clock::now();
     g_lastInGameMs.store(NowMs());
 
+    // Seguimiento del slot de la hotbar: teclas 1-9 y rueda del raton, solo jugando.
     bool prevNum[9]{};
     int wheelRemainder = 0;
 
@@ -267,14 +291,12 @@ void GuiMonitor() {
         if (focused) {
             CURSORINFO ci{};
             ci.cbSize = sizeof(ci);
-            if (GetCursorInfo(&ci)) {
-                const bool visible = (ci.flags & CURSOR_SHOWING) != 0;
-                stdCursor = visible && IsStandardCursor(ci.hCursor);
-            }
+            if (GetCursorInfo(&ci)) stdCursor = IsStandardCursor(ci.hCursor);
             if (centered && !stdCursor) g_cursorSignalValid.store(true);
         }
         g_cursorStd.store(stdCursor);
 
+        // Sin Minecraft enfocado no hay GUI que bloquear.
         if (!focused || centered) g_lastInGameMs.store(NowMs());
 
         // ---- Slot de la hotbar ----
@@ -283,6 +305,7 @@ void GuiMonitor() {
         int slot = g_slot.load();
         const int before = slot;
         if (inGame) {
+            // Rueda hacia abajo = slot siguiente (como en Minecraft).
             wheelRemainder += wheel;
             while (wheelRemainder <= -WHEEL_DELTA) { slot = (slot + 1) % 9; wheelRemainder += WHEEL_DELTA; }
             while (wheelRemainder >=  WHEEL_DELTA) { slot = (slot + 8) % 9; wheelRemainder -= WHEEL_DELTA; }
@@ -318,6 +341,13 @@ void ClickOnce(int holdMs, PreciseTimer& timer) {
     SendInput(1, &input[0], sizeof(INPUT));
     timer.SleepUntil(Clock::now() + std::chrono::milliseconds(holdMs), false);
     SendInput(1, &input[1], sizeof(INPUT));
+}
+
+void SendLeft(DWORD flag) {
+    INPUT in{};
+    in.type = INPUT_MOUSE;
+    in.mi.dwFlags = flag;
+    SendInput(1, &in, sizeof(INPUT));
 }
 
 void Redraw() { if (g_hwnd) InvalidateRect(g_hwnd, nullptr, FALSE); }
@@ -411,7 +441,21 @@ void Worker() {
     PreciseTimer timer;
     bool prevDown = false;
     bool wasActive = false;
+    bool ourDown = false;   // hemos vuelto a pulsar el boton nosotros (hay que soltarlo al soltar el raton)
+    bool mcUp = false;      // Minecraft ve el boton suelto aunque lo mantienes (tras un autoclic)
     auto next = clock::now();
+
+    // Movimiento de la camara en los ultimos kMoveWindowMs
+    std::deque<std::pair<clock::time_point, int>> motion;
+    int motionSum = 0;
+    auto cameraMoving = [&](clock::time_point t) {
+        if (const int m = g_motionAccum.exchange(0)) { motion.emplace_back(t, m); motionSum += m; }
+        while (!motion.empty() && t - motion.front().first > std::chrono::milliseconds(kMoveWindowMs)) {
+            motionSum -= motion.front().second;
+            motion.pop_front();
+        }
+        return motionSum >= kMoveThreshold;
+    };
 
     // Historial de clics (fisicos + automaticos) del ultimo segundo
     std::deque<clock::time_point> history;
@@ -448,21 +492,35 @@ void Worker() {
 
         const bool held = g_lmbHeld.load();   // leer ANTES que pressEval
         if (g_pressEval.exchange(false)) {
+            mcUp = false;   // pulsacion real: Minecraft vuelve a ver el boton pulsado
             g_pressInMenu.store(GuiOpen());
             history.push_back(clock::now());   // el clic fisico tambien cuenta para el limite
         }
         trim(clock::now());
 
-        auto canClickNow = [&](bool isHeld) {
-            if (!g_enabled.load() || !isHeld || !MinecraftFocused()) return false;
-            const bool gui = GuiOpen();
-            const bool inMenu = g_pressInMenu.load() || gui;
-            if (!g_clickInventory.load() && inMenu) return false;
-            if (!(g_clickInventory.load() && gui) && !SlotAllowed()) return false;
-            return true;
-        };
+        // Solo se puede clicar jugando: nunca en menus, inventarios, cofres, aldeanos...
+        // y solo con un slot de la hotbar permitido.
+        const bool menuBlocked = g_pressInMenu.load() || GuiOpen();
+        const bool canClick = g_enabled.load() && held && SlotAllowed() &&
+                              MinecraftFocused() && !menuBlocked;
+        if (!canClick) {
+            // Si soltaste el raton justo despues de nuestra pulsacion, se suelta tambien
+            // para que el boton no se quede pulsado.
+            if (ourDown && !held) { SendLeft(MOUSEEVENTF_LEFTUP); ourDown = false; }
+            wasActive = false;
+            timer.SleepUntil(clock::now() + std::chrono::milliseconds(2), false);
+            continue;
+        }
 
-        if (!canClickNow(held)) {
+        // Break blocks con la camara quieta: mantener el boton pulsado para romper el bloque.
+        if (g_breakBlocks.load() && !cameraMoving(clock::now())) {
+            // Esta pulsacion tambien cuenta para el limite de 16 por segundo.
+            if (mcUp && history.size() < kMaxClicksPerSecond) {
+                SendLeft(MOUSEEVENTF_LEFTDOWN);
+                history.push_back(clock::now());
+                mcUp = false;
+                ourDown = true;
+            }
             wasActive = false;
             timer.SleepUntil(clock::now() + std::chrono::milliseconds(2), false);
             continue;
@@ -483,7 +541,7 @@ void Worker() {
         auto now = clock::now();
         if (now < next) {
             timer.SleepUntil(next);
-            if (!canClickNow(g_lmbHeld.load())) continue;
+            if (!g_lmbHeld.load() || !g_enabled.load() || GuiOpen() || !SlotAllowed()) continue;
         }
 
         // Limite duro: nunca mas de 16 clics (contando el fisico) en cualquier ventana de 1 s
@@ -493,17 +551,49 @@ void Worker() {
             continue;
         }
 
-        if (!canClickNow(g_lmbHeld.load())) continue;
+        if (!g_lmbHeld.load() || !g_enabled.load() || GuiOpen() || !SlotAllowed()) continue;
 
         const auto clickStart = clock::now();
         std::uniform_int_distribution<int> hold(8, 16);
         int holdMs = std::min(hold(rng), std::max(1, static_cast<int>(delay * 0.35)));
+        // Clic normal: pulsa y suelta. Entre clics el boton queda suelto, asi Minecraft
+        // borra el bloqueo de golpes que pone 1.8.9 tras un clic al aire.
         ClickOnce(holdMs, timer);
+        ourDown = false;
+        mcUp = true;
         history.push_back(clickStart);
 
         next = clickStart + interval;
         now = clock::now();
         if (next < now) next = now + interval;
+    }
+}
+
+// Mientras caminas con W, toca Ctrl izquierdo (tecla de sprint por defecto) cada poco.
+// Son toques cortos y no Ctrl mantenido, para que Q no tire el stack entero.
+void SprintWorker() {
+    constexpr int kTapMs = 40, kEveryMs = 500;
+    const WORD scan = static_cast<WORD>(MapVirtualKeyW(VK_LCONTROL, MAPVK_VK_TO_VSC));
+    auto send = [scan](DWORD flags) {
+        INPUT in{};
+        in.type = INPUT_KEYBOARD;
+        in.ki.wScan = scan;
+        in.ki.dwFlags = KEYEVENTF_SCANCODE | flags;
+        SendInput(1, &in, sizeof(INPUT));
+    };
+    long long nextTap = 0;
+    while (g_running.load()) {
+        const bool walking = g_sprint.load() && (GetAsyncKeyState('W') & 0x8000) != 0 &&
+                             MinecraftFocused() && !GuiOpen();
+        if (!walking) {
+            nextTap = 0;   // al volver a caminar, sprint al instante
+        } else if (NowMs() >= nextTap && !(GetAsyncKeyState(VK_LCONTROL) & 0x8000)) {
+            send(0);
+            std::this_thread::sleep_for(std::chrono::milliseconds(kTapMs));
+            send(KEYEVENTF_KEYUP);
+            nextTap = NowMs() + kEveryMs;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
 }
 
@@ -571,13 +661,16 @@ void PaintMain(HWND h, HDC dc) {
     wchar_t cps[16]{}; swprintf_s(cps, L"%.1f", g_cpsX10.load() / 10.0);
     DrawLabel(dc, cps, kRcCpsLabel, g_fLabel, COL_PURPLE_LIGHT, DT_RIGHT);
 
-    DrawCheckbox(dc, g, kRcInventory, L"Click on inventory", g_clickInventory.load());
+    DrawCheckbox(dc, g, kRcBreak, L"Break blocks", g_breakBlocks.load());
+    DrawCheckbox(dc, g, kRcSprint, L"Sprint", g_sprint.load());
+    DrawCheckbox(dc, g, kRcInventory, L"Click on inventory", false);
 
     DrawLabel(dc, L"Whitelisted hotbar slots", kRcSlotsLbl, g_fLabel, COL_TEXT);
     const int mask = g_slotMask.load(), cur = g_slot.load();
     for (int i = 0; i < 9; ++i) {
         const RECT r = SlotRect(i);
         const bool on = (mask >> i) & 1;
+        // Casilla con tick: morada y marcada = activa; vacia y gris = desactivada.
         const float s = 22.0f;
         const float x0 = r.left + (kSlotSize - s) / 2.0f, y0 = r.top + 0.5f;
         Gp::RectF sq(x0, y0, s, s);
@@ -596,6 +689,7 @@ void PaintMain(HWND h, HDC dc) {
             Gp::Pen pen(GdipColor(RGB(88, 84, 104)), 1.5f);
             g.DrawPath(&pen, &p);
         }
+        // Slot que tienes en la mano: rayita blanca debajo.
         if (i == cur) {
             Gp::SolidBrush mark(GdipColor(RGB(255, 255, 255)));
             g.FillRectangle(&mark, x0 + 5.0f, y0 + s + 4.0f, s - 10.0f, 2.5f);
@@ -652,7 +746,20 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_CPS)), hi, nullptr);
         SetWindowLongPtrW(g_sldCps, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&g_cpsData));
         RefreshSliders();
+        // Movimiento del raton (solo cuanto se mueve, para Break blocks), tambien en segundo plano.
+        RAWINPUTDEVICE rid{ 0x01, 0x02, RIDEV_INPUTSINK, h };
+        RegisterRawInputDevices(&rid, 1, sizeof(rid));
         return 0;
+    }
+    case WM_INPUT: {
+        RAWINPUT ri{};
+        UINT size = sizeof(ri);
+        if (GetRawInputData(reinterpret_cast<HRAWINPUT>(l), RID_INPUT, &ri, &size, sizeof(RAWINPUTHEADER)) != static_cast<UINT>(-1) &&
+            ri.header.dwType == RIM_TYPEMOUSE && ri.header.hDevice != nullptr &&   // hDevice nulo = movimiento simulado
+            !(ri.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) {
+            g_motionAccum.fetch_add(std::abs(ri.data.mouse.lLastX) + std::abs(ri.data.mouse.lLastY));
+        }
+        return DefWindowProcW(h, msg, w, l);
     }
     case WM_ERASEBKGND:
         return 1;
@@ -671,7 +778,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
     }
     case WM_SETCURSOR: {
         POINT pt{}; GetCursorPos(&pt); ScreenToClient(h, &pt);
-        bool hot = InRect(kRcEnabled, pt.x, pt.y) || InRect(kRcInventory, pt.x, pt.y) || InRect(kRcBind, pt.x, pt.y);
+        bool hot = InRect(kRcEnabled, pt.x, pt.y) || InRect(kRcBreak, pt.x, pt.y) || InRect(kRcSprint, pt.x, pt.y) || InRect(kRcInventory, pt.x, pt.y) || InRect(kRcBind, pt.x, pt.y);
         for (int i = 0; i < 9 && !hot; ++i) hot = InRect(SlotRect(i), pt.x, pt.y);
         if (hot && LOWORD(l) == HTCLIENT) { SetCursor(LoadCursorW(nullptr, IDC_HAND)); return TRUE; }
         break;
@@ -681,9 +788,18 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
         if (InRect(kRcEnabled, x, y)) {
             g_enabled.store(!g_enabled.load());
             Redraw();
-        } else if (InRect(kRcInventory, x, y)) {
-            g_clickInventory.store(!g_clickInventory.load());
+        } else if (InRect(kRcSprint, x, y)) {
+            g_sprint.store(!g_sprint.load());
             Redraw();
+        } else if (InRect(kRcBreak, x, y)) {
+            g_breakBlocks.store(!g_breakBlocks.load());
+            Redraw();
+        } else if (InRect(kRcInventory, x, y)) {
+            // Politica del servidor: no se permite autoclick en inventarios (refill = baneable).
+            MessageBoxW(h,
+                L"Autoclicker for click on inventory is not allowed on AstralMC.\n"
+                L"Just for PvP.",
+                L"AstralMC", MB_ICONWARNING | MB_OK);
         } else if (InRect(kRcBind, x, y)) {
             g_binding.store(true);
             Redraw();
@@ -789,15 +905,17 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE, PWSTR, int show) {
 
     std::thread monitor(GuiMonitor);
     std::thread worker(Worker);
+    std::thread sprinter(SprintWorker);
     MSG msg{};
     BOOL result;
     while ((result = GetMessageW(&msg, nullptr, 0, 0)) > 0) {
         TranslateMessage(&msg);
-        DispatchMessage(&msg);
+        DispatchMessageW(&msg);
     }
 
     g_running.store(false);
     if (worker.joinable()) worker.join();
+    if (sprinter.joinable()) sprinter.join();
     if (monitor.joinable()) monitor.join();
     if (g_mouseHook) UnhookWindowsHookEx(g_mouseHook);
     timeEndPeriod(1);
